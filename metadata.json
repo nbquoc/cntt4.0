@@ -1,0 +1,6 @@
+{
+  "name": "Personal Life Manager",
+  "description": "Ứng dụng quản lý cuộc sống cá nhân thông minh tích hợp trợ lý AI Gemini: quản lý thời gian, công việc, tài chính VND, học tập, mục tiêu cá nhân và báo cáo hiệu suất.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

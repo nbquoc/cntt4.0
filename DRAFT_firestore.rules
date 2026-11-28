@@ -1,0 +1,529 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isSignedIn() && existing().userId == request.auth.uid;
+    }
+
+    function hasValidAuditTimestampsOnCreate() {
+      return incoming().createdAt is timestamp
+        && incoming().updatedAt is timestamp
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+    }
+
+    function hasValidAuditTimestampsOnUpdate() {
+      return incoming().createdAt == existing().createdAt
+        && incoming().updatedAt is timestamp
+        && incoming().updatedAt == request.time;
+    }
+
+    function isImmutableIdentity(docId) {
+      return incoming().id == docId
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId;
+    }
+
+    function isDateString(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isTimeString(val) {
+      return val is string && val.size() == 5 && val.matches('^\\d{2}:\\d{2}$');
+    }
+
+    // 1. Users
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['id', 'userId', 'displayName', 'currency', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'displayName', 'email', 'photoURL', 'currency',
+          'monthlyBudgetDefault', 'themePreference', 'reminderMinutes', 'aiPermissions',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == uid
+        && data.userId == uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.currency == 'VND'
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('monthlyBudgetDefault' in data) || (data.monthlyBudgetDefault is number && data.monthlyBudgetDefault >= 0 && data.monthlyBudgetDefault <= 100000000000))
+        && (!('themePreference' in data) || (data.themePreference in ['light', 'dark']))
+        && (!('reminderMinutes' in data) || (data.reminderMinutes is int && data.reminderMinutes >= 0 && data.reminderMinutes <= 1440))
+        && (!('aiPermissions' in data) || (
+          data.aiPermissions is map
+          && data.aiPermissions.keys().hasOnly(['schedules', 'tasks', 'finance', 'study', 'goals'])
+        ));
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerifiedUser()
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if isValidId(userId)
+        && isVerifiedUser()
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && isImmutableIdentity(userId)
+        && hasValidAuditTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'photoURL', 'monthlyBudgetDefault', 'themePreference',
+          'reminderMinutes', 'aiPermissions', 'updatedAt'
+        ]);
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // 2. Schedules
+    function isValidSchedule(data, scheduleId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'date', 'startTime', 'endTime', 'category', 'recurrence', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'date', 'startTime', 'endTime', 'category',
+          'recurrence', 'location', 'notes', 'isTimeBlock', 'reminderMinutes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == scheduleId
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && isDateString(data.date)
+        && isTimeString(data.startTime)
+        && isTimeString(data.endTime)
+        && data.startTime < data.endTime
+        && data.category in ['Công việc', 'Học tập', 'Cá nhân', 'Gia đình', 'Khác']
+        && data.recurrence in ['none', 'daily', 'weekly', 'monthly']
+        && (!('location' in data) || (data.location is string && data.location.size() <= 200))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && (!('isTimeBlock' in data) || data.isTimeBlock is bool)
+        && (!('reminderMinutes' in data) || (data.reminderMinutes is int && data.reminderMinutes >= 0 && data.reminderMinutes <= 1440));
+    }
+
+    match /schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(scheduleId)
+        && isVerifiedUser()
+        && isValidSchedule(incoming(), scheduleId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if isValidId(scheduleId)
+        && isVerifiedUser()
+        && isDocOwner()
+        && isValidSchedule(incoming(), scheduleId)
+        && isImmutableIdentity(scheduleId)
+        && hasValidAuditTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'date', 'startTime', 'endTime', 'category', 'recurrence',
+          'location', 'notes', 'isTimeBlock', 'reminderMinutes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(scheduleId) && isDocOwner();
+    }
+
+    // 3. Tasks
+    function isValidTask(data, taskId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'startDate', 'deadline', 'priority', 'status', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'description', 'startDate', 'deadline', 'priority',
+          'status', 'estimatedMinutes', 'category', 'notes', 'isImportant', 'isUrgent',
+          'reminderMinutes', 'createdAt', 'updatedAt'
+        ])
+        && data.id == taskId
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1500))
+        && isDateString(data.startDate)
+        && data.deadline is string && data.deadline.size() >= 10 && data.deadline.size() <= 20
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && data.status in ['todo', 'in_progress', 'done']
+        && (!('estimatedMinutes' in data) || (data.estimatedMinutes is int && data.estimatedMinutes >= 0 && data.estimatedMinutes <= 10080))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 60
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000))
+        && (!('isImportant' in data) || data.isImportant is bool)
+        && (!('isUrgent' in data) || data.isUrgent is bool)
+        && (!('reminderMinutes' in data) || (data.reminderMinutes is int && data.reminderMinutes >= 0 && data.reminderMinutes <= 1440));
+    }
+
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(taskId)
+        && isVerifiedUser()
+        && isValidTask(incoming(), taskId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if isValidId(taskId)
+        && isVerifiedUser()
+        && isDocOwner()
+        && isValidTask(incoming(), taskId)
+        && isImmutableIdentity(taskId)
+        && hasValidAuditTimestampsOnUpdate()
+        && (
+          // Action: Quick Status Toggle
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ||
+          // Action: Full Task Edit
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'startDate', 'deadline', 'priority', 'status',
+            'estimatedMinutes', 'category', 'notes', 'isImportant', 'isUrgent',
+            'reminderMinutes', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(taskId) && isDocOwner();
+    }
+
+    // 4. Transactions
+    function isValidTransaction(data, txId) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'date', 'amount', 'category', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'type', 'date', 'amount', 'category', 'paymentMethod',
+          'note', 'createdAt', 'updatedAt'
+        ])
+        && data.id == txId
+        && data.userId == request.auth.uid
+        && data.type in ['income', 'expense']
+        && isDateString(data.date)
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 80))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500));
+    }
+
+    match /transactions/{transactionId} {
+      allow get: if isValidId(transactionId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(transactionId)
+        && isVerifiedUser()
+        && isValidTransaction(incoming(), transactionId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if isValidId(transactionId)
+        && isVerifiedUser()
+        && isDocOwner()
+        && isValidTransaction(incoming(), transactionId)
+        && isImmutableIdentity(transactionId)
+        && hasValidAuditTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'type', 'date', 'amount', 'category', 'paymentMethod', 'note', 'updatedAt'
+        ]);
+      allow delete: if isValidId(transactionId) && isDocOwner();
+    }
+
+    // 5. Budgets
+    function isValidBudget(data, budgetId) {
+      return data.keys().hasAll(['id', 'userId', 'month', 'category', 'limitAmount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'month', 'category', 'limitAmount', 'createdAt', 'updatedAt'])
+        && data.id == budgetId
+        && data.userId == request.auth.uid
+        && data.month is string && data.month.size() == 7 && data.month.matches('^\\d{4}-\\d{2}$')
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && data.limitAmount is number && data.limitAmount > 0 && data.limitAmount <= 1000000000000;
+    }
+
+    match /budgets/{budgetId} {
+      allow get: if isValidId(budgetId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(budgetId)
+        && isVerifiedUser()
+        && isValidBudget(incoming(), budgetId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if isValidId(budgetId)
+        && isVerifiedUser()
+        && isDocOwner()
+        && isValidBudget(incoming(), budgetId)
+        && isImmutableIdentity(budgetId)
+        && hasValidAuditTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'month', 'category', 'limitAmount', 'updatedAt'
+        ]);
+      allow delete: if isValidId(budgetId) && isDocOwner();
+    }
+
+    // 6. Subjects
+    function isValidSubject(data, subjectId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'code', 'dayOfWeek', 'startTime', 'endTime', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'name', 'code', 'instructor', 'classGroup', 'dayOfWeek',
+          'startTime', 'endTime', 'room', 'color', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.id == subjectId
+        && data.userId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 150
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 40
+        && (!('instructor' in data) || (data.instructor is string && data.instructor.size() <= 120))
+        && (!('classGroup' in data) || (data.classGroup is string && data.classGroup.size() <= 80))
+        && data.dayOfWeek is int && data.dayOfWeek >= 0 && data.dayOfWeek <= 6
+        && isTimeString(data.startTime)
+        && isTimeString(data.endTime)
+        && data.startTime < data.endTime
+        && (!('room' in data) || (data.room is string && data.room.size() <= 80))
+        && (!('color' in data) || (data.color is string && data.color.size() <= 30))
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 1000));
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(subjectId)
+        && isVerifiedUser()
+        && isValidSubject(incoming(), subjectId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if isValidId(subjectId)
+        && isVerifiedUser()
+        && isDocOwner()
+        && isValidSubject(incoming(), subjectId)
+        && isImmutableIdentity(subjectId)
+        && hasValidAuditTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'code', 'instructor', 'classGroup', 'dayOfWeek',
+          'startTime', 'endTime', 'room', 'color', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isValidId(subjectId) && isDocOwner();
+    }
+
+    // 7. Assignments
+    function isValidAssignment(data, assignmentId) {
+      return data.keys().hasAll(['id', 'userId', 'subjectId', 'subjectName', 'title', 'assignedDate', 'dueDate', 'priority', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'subjectId', 'subjectName', 'title', 'description',
+          'assignedDate', 'dueDate', 'priority', 'status', 'attachmentName',
+          'attachmentUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.id == assignmentId
+        && data.userId == request.auth.uid
+        && isValidId(data.subjectId)
+        && data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 150
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1500))
+        && isDateString(data.assignedDate)
+        && data.dueDate is string && data.dueDate.size() >= 10 && data.dueDate.size() <= 20
+        && data.priority in ['low', 'medium', 'high', 'urgent']
+        && data.status in ['pending', 'in_progress', 'completed']
+        && (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 200))
+        && (!('attachmentUrl' in data) || (data.attachmentUrl is string && data.attachmentUrl.size() <= 500));
+    }
+
+    function subjectBelongsToUser(subjectId) {
+      return exists(/databases/$(database)/documents/subjects/$(subjectId))
+        && get(/databases/$(database)/documents/subjects/$(subjectId)).data.userId == request.auth.uid;
+    }
+
+    match /assignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(assignmentId)
+        && isVerifiedUser()
+        && isValidAssignment(incoming(), assignmentId)
+        && hasValidAuditTimestampsOnCreate()
+        && subjectBelongsToUser(incoming().subjectId);
+      allow update: if isValidId(assignmentId)
+        && isVerifiedUser()
+        && isDocOwner()
+        && isValidAssignment(incoming(), assignmentId)
+        && isImmutableIdentity(assignmentId)
+        && hasValidAuditTimestampsOnUpdate()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'subjectId', 'subjectName', 'title', 'description', 'assignedDate',
+              'dueDate', 'priority', 'status', 'attachmentName', 'attachmentUrl', 'updatedAt'
+            ])
+            && subjectBelongsToUser(incoming().subjectId)
+          )
+        );
+      allow delete: if isValidId(assignmentId) && isDocOwner();
+    }
+
+    // 8. Goals
+    function isValidGoal(data, goalId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'category', 'startDate', 'targetDate', 'targetValue', 'currentValue', 'progress', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'description', 'category', 'startDate', 'targetDate',
+          'targetValue', 'currentValue', 'unit', 'progress', 'status', 'aiSteps',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == goalId
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && data.category in ['Học tập', 'Công việc', 'Tài chính', 'Sức khỏe', 'Cá nhân']
+        && isDateString(data.startDate)
+        && isDateString(data.targetDate)
+        && data.targetValue is number && data.targetValue > 0 && data.targetValue <= 1000000000000
+        && data.currentValue is number && data.currentValue >= 0 && data.currentValue <= 1000000000000
+        && (!('unit' in data) || (data.unit is string && data.unit.size() <= 40))
+        && data.progress is int && data.progress >= 0 && data.progress <= 100
+        && data.status in ['active', 'completed', 'paused']
+        && (!('aiSteps' in data) || (
+          data.aiSteps is list
+          && data.aiSteps.size() <= 12
+          && (data.aiSteps.size() == 0 || (data.aiSteps[0] is string && data.aiSteps[0].size() <= 300))
+        ));
+    }
+
+    match /goals/{goalId} {
+      allow get: if isValidId(goalId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(goalId)
+        && isVerifiedUser()
+        && isValidGoal(incoming(), goalId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if isValidId(goalId)
+        && isVerifiedUser()
+        && isDocOwner()
+        && isValidGoal(incoming(), goalId)
+        && isImmutableIdentity(goalId)
+        && hasValidAuditTimestampsOnUpdate()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['currentValue', 'progress', 'status', 'updatedAt'])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['aiSteps', 'updatedAt'])
+          ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'description', 'category', 'startDate', 'targetDate',
+            'targetValue', 'currentValue', 'unit', 'progress', 'status', 'aiSteps', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(goalId) && isDocOwner();
+    }
+
+    // 9. Notifications
+    function isValidNotification(data, notifId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'message', 'type', 'isRead', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'title', 'message', 'type', 'isRead', 'refId', 'createdAt', 'updatedAt'
+        ])
+        && data.id == notifId
+        && data.userId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && data.type in ['schedule', 'task', 'budget', 'study', 'system']
+        && data.isRead is bool
+        && (!('refId' in data) || (data.refId is string && data.refId.size() <= 128));
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(notificationId)
+        && isVerifiedUser()
+        && isValidNotification(incoming(), notificationId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if isValidId(notificationId)
+        && isVerifiedUser()
+        && isDocOwner()
+        && isValidNotification(incoming(), notificationId)
+        && isImmutableIdentity(notificationId)
+        && hasValidAuditTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt']);
+      allow delete: if isValidId(notificationId) && isDocOwner();
+    }
+
+    // 10. AI Conversations
+    function isValidAiMessage(data, msgId) {
+      return data.keys().hasAll(['id', 'userId', 'role', 'content', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'role', 'content', 'proposedActions', 'actionStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.id == msgId
+        && data.userId == request.auth.uid
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 8000
+        && (!('proposedActions' in data) || (
+          data.proposedActions is list
+          && data.proposedActions.size() <= 10
+          && (data.proposedActions.size() == 0 || data.proposedActions[0] is map)
+        ))
+        && (!('actionStatus' in data) || data.actionStatus in ['none', 'pending', 'confirmed', 'cancelled']);
+    }
+
+    match /ai_conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(conversationId)
+        && isVerifiedUser()
+        && isValidAiMessage(incoming(), conversationId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if isValidId(conversationId)
+        && isVerifiedUser()
+        && isDocOwner()
+        && isValidAiMessage(incoming(), conversationId)
+        && isImmutableIdentity(conversationId)
+        && hasValidAuditTimestampsOnUpdate()
+        && existing().actionStatus == 'pending'
+        && incoming().actionStatus in ['confirmed', 'cancelled']
+        && incoming().diff(existing()).affectedKeys().hasOnly(['actionStatus', 'updatedAt']);
+      allow delete: if isValidId(conversationId) && isDocOwner();
+    }
+
+    // 11. AI Reports (Immutable snapshots once created)
+    function isValidAiReport(data, reportId) {
+      return data.keys().hasAll(['id', 'userId', 'period', 'periodLabel', 'summary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'period', 'periodLabel', 'summary', 'strengths', 'improvements', 'nextPlan', 'createdAt', 'updatedAt'
+        ])
+        && data.id == reportId
+        && data.userId == request.auth.uid
+        && data.period in ['day', 'week', 'month']
+        && data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 80
+        && data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 4000
+        && (!('strengths' in data) || (
+          data.strengths is list
+          && data.strengths.size() <= 10
+          && (data.strengths.size() == 0 || (data.strengths[0] is string && data.strengths[0].size() <= 300))
+        ))
+        && (!('improvements' in data) || (
+          data.improvements is list
+          && data.improvements.size() <= 10
+          && (data.improvements.size() == 0 || (data.improvements[0] is string && data.improvements[0].size() <= 300))
+        ))
+        && (!('nextPlan' in data) || (
+          data.nextPlan is list
+          && data.nextPlan.size() <= 10
+          && (data.nextPlan.size() == 0 || (data.nextPlan[0] is string && data.nextPlan[0].size() <= 300))
+        ));
+    }
+
+    match /ai_reports/{reportId} {
+      allow get: if isValidId(reportId) && isDocOwner();
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(reportId)
+        && isVerifiedUser()
+        && isValidAiReport(incoming(), reportId)
+        && hasValidAuditTimestampsOnCreate();
+      allow update: if false;
+      allow delete: if isValidId(reportId) && isDocOwner();
+    }
+  }
+}
